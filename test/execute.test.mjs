@@ -181,3 +181,166 @@ process.stdout.write(JSON.stringify({ event: "result", result: { conversation_id
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test("execute tails invoke_subagent child transcript.jsonl and emits delegation + nested child tool events", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-subagent-test-"));
+  const parentId = "22222222-3333-4444-5555-666666666666";
+  const childId = "77777777-8888-9999-aaaa-bbbbbbbbbbbb";
+  const brainDir = path.join(tmpDir, "brain");
+  const childLogsDir = path.join(brainDir, childId, ".system_generated", "logs");
+  fs.mkdirSync(childLogsDir, { recursive: true });
+
+  const childTranscript = path.join(childLogsDir, "transcript.jsonl");
+  fs.writeFileSync(
+    childTranscript,
+    [
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-high",
+        thinking: "Checking package version first.",
+        tool_calls: [{ name: "read_file", args: { Path: "\"/tmp/package.json\"" } }],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        content: "Created At: 2026-12-31\nCompleted At: 2026-12-31\n{\"version\":\"1.0.0\"}",
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-high",
+        content: "Verified version 1.0.0 in package.json.",
+      }),
+    ].join("\n") + "\n",
+  );
+
+  const fakeAgy = path.join(tmpDir, "fake-agy-sub.mjs");
+  fs.writeFileSync(
+    fakeAgy,
+    `#!/usr/bin/env node
+const lines = [
+  { event: "init", conversation_id: "${parentId}", init: { cwd: process.cwd() } },
+  { event: "step_update", step_update: { conversation_id: "${parentId}", step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "invoke_subagent", tool_info: { name: "invoke_subagent", parameters: { TypeName: "research", Role: "Version Inspector", Prompt: "Check package.json version" } } } },
+  { event: "step_update", step_update: { conversation_id: "${parentId}", step_index: 2, state: "DONE", step_type: "tool", tool_name: "invoke_subagent", tool_info: { name: "invoke_subagent", output: "Created the following subagent:\\n{\\n  \\"conversationId\\": \\"${childId}\\",\\n  \\"logAbsoluteUri\\": \\"file://${childTranscript}\\"\\n}" } } },
+  { event: "result", result: { conversation_id: "${parentId}", status: "SUCCESS", num_turns: 1, response: "Subagent verified version 1.0.0.", usage: { input_tokens: 40, output_tokens: 10, thinking_tokens: 0, cache_read_tokens: 0 } } }
+];
+for (const l of lines) process.stdout.write(JSON.stringify(l) + "\\n");
+`,
+    { mode: 0o755 },
+  );
+
+  const logs = [];
+  const result = await execute({
+    runId: "run-sub",
+    agent: { id: "agent-1", name: "Antigravity", companyId: "co-1" },
+    config: { command: fakeAgy, model: "gemini-4-neon-high", cwd: tmpDir, brainDir, timeoutSec: 30 },
+    context: { issueId: "issue-sub", paperclipWake: { issue: { id: "issue-sub", title: "Subagent Test" } } },
+    runtime: {},
+    onLog: async (stream, chunk) => logs.push({ stream, chunk }),
+  });
+
+  assert.equal(result.exitCode, 0);
+  const events = logs
+    .filter((l) => l.stream === "stdout")
+    .map((l) => JSON.parse(l.chunk.trim()));
+
+  assert.ok(events.some((e) => e.event === "subagent_update" && e.action === "spawn" && e.delegationId === childId && e.role === "Version Inspector"));
+  assert.ok(events.some((e) => e.event === "subagent_tool_call" && e.delegationId === childId && e.name === "read_file" && e.input.Path === "/tmp/package.json"));
+  assert.ok(events.some((e) => e.event === "subagent_tool_result" && e.delegationId === childId && e.content.includes("1.0.0")));
+  assert.ok(events.some((e) => e.event === "subagent_update" && e.action === "complete" && e.status === "completed" && e.result.includes("1.0.0")));
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test("execute handles agy native step_type=subagent with subagent_info.subagents and send_message handback", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-subagent-native-test-"));
+  const parentId = "33333333-4444-5555-6666-777777777777";
+  const childId = "88888888-9999-aaaa-bbbb-cccccccccccc";
+  const brainDir = path.join(tmpDir, "brain");
+  const childLogsDir = path.join(brainDir, childId, ".system_generated", "logs");
+  fs.mkdirSync(childLogsDir, { recursive: true });
+
+  const childTranscript = path.join(childLogsDir, "transcript.jsonl");
+  fs.writeFileSync(
+    childTranscript,
+    [
+      JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-high",
+        tool_calls: [{ name: "read_file", args: { Path: "\"/tmp/package.json\"" } }],
+      }),
+      JSON.stringify({
+        step_index: 2,
+        type: "GENERIC",
+        status: "DONE",
+        content: "Created At: 2026-12-31\nCompleted At: 2026-12-31\n{\"name\":\"demo\",\"version\":\"0.2.0\"}",
+      }),
+      JSON.stringify({
+        step_index: 3,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-high",
+        tool_calls: [
+          {
+            name: "send_message",
+            args: {
+              Recipient: JSON.stringify(parentId),
+              Message: JSON.stringify("Package is demo@0.2.0"),
+            },
+          },
+        ],
+      }),
+      JSON.stringify({
+        step_index: 4,
+        type: "GENERIC",
+        status: "DONE",
+        content: `Message sent to "${parentId}".`,
+      }),
+      JSON.stringify({
+        step_index: 5,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-4-neon-high",
+        content: "Reported to parent.",
+      }),
+    ].join("\n") + "\n",
+  );
+
+  const fakeAgy = path.join(tmpDir, "fake-agy-sub-native.mjs");
+  fs.writeFileSync(
+    fakeAgy,
+    `#!/usr/bin/env node
+const lines = [
+  { event: "init", conversation_id: "${parentId}", init: { cwd: process.cwd() } },
+  { event: "step_update", step_update: { conversation_id: "${parentId}", step_index: 3, state: "ACTIVE", step_type: "subagent", tool_name: "invoke_subagent", subagent_info: { subagents: [{ type_name: "research", role: "Adapter Inspector", initial_prompt: "Read package.json" }] } } },
+  { event: "step_update", step_update: { conversation_id: "${parentId}", step_index: 3, state: "DONE", step_type: "subagent", tool_name: "invoke_subagent", subagent_info: { subagents: [{ type_name: "research", role: "Adapter Inspector", initial_prompt: "Read package.json", conversation_id: "${childId}", log_uri: "file://${childTranscript}" }] } } },
+  { event: "step_update", step_update: { conversation_id: "${parentId}", step_index: 5, state: "DONE", step_type: "system_message" } },
+  { event: "result", result: { conversation_id: "${parentId}", status: "SUCCESS", num_turns: 1, response: "Package is demo@0.2.0.", usage: { input_tokens: 40, output_tokens: 10, thinking_tokens: 0, cache_read_tokens: 0 } } }
+];
+for (const l of lines) process.stdout.write(JSON.stringify(l) + "\\n");
+`,
+    { mode: 0o755 },
+  );
+
+  const logs = [];
+  const result = await execute({
+    runId: "run-sub-native",
+    agent: { id: "agent-1", name: "Antigravity", companyId: "co-1" },
+    config: { command: fakeAgy, model: "gemini-4-neon-high", cwd: tmpDir, brainDir, timeoutSec: 30 },
+    context: { issueId: "issue-sub-native", paperclipWake: { issue: { id: "issue-sub-native", title: "Native Subagent Test" } } },
+    runtime: {},
+    onLog: async (stream, chunk) => logs.push({ stream, chunk }),
+  });
+
+  assert.equal(result.exitCode, 0);
+  const events = logs
+    .filter((l) => l.stream === "stdout")
+    .map((l) => JSON.parse(l.chunk.trim()));
+
+  assert.ok(events.some((e) => e.event === "subagent_update" && e.action === "spawn" && e.delegationId === childId && e.role === "Adapter Inspector"));
+  assert.ok(events.some((e) => e.event === "subagent_tool_call" && e.delegationId === childId && e.name === "read_file"));
+  assert.ok(events.some((e) => e.event === "subagent_update" && e.action === "complete" && e.result === "Package is demo@0.2.0"));
+
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});

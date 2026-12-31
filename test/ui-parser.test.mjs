@@ -138,3 +138,61 @@ test("ui-parser parses init, thinking, tool_call, tool_result, and result", () =
   assert.equal(resEntries[0].cachedTokens, 50);
   assert.equal(resEntries[0].isError, false);
 });
+
+test("ui-parser maps subagent_update and child tool events into native Paperclip delegation cards", () => {
+  const spawnEntries = parseStdoutLine(
+    JSON.stringify({
+      event: "subagent_update",
+      delegationId: "child-conv-1",
+      action: "spawn",
+      status: "running",
+      role: "Codebase Researcher",
+      model: "gemini-4-neon-high",
+      summary: "Inspect auth middleware",
+      activitySummary: "Scanning middleware directory",
+      prompt: "Audit src/auth",
+    }),
+    TS,
+  );
+  assert.equal(spawnEntries.length, 1);
+  assert.equal(spawnEntries[0].kind, "provider_activity");
+  assert.equal(spawnEntries[0].family, "delegation");
+  assert.equal(spawnEntries[0].eventType, "delegation.started");
+  assert.equal(spawnEntries[0].payload.delegationId, "child-conv-1");
+  assert.equal(spawnEntries[0].payload.children[0].role, "Codebase Researcher");
+  assert.equal(spawnEntries[0].payload.children[0].status, "running");
+
+  const childTool = parseStdoutLine(
+    JSON.stringify({
+      event: "subagent_tool_call",
+      delegationId: "child-conv-1",
+      toolUseId: "agy-sub-child-conv-1-2-0",
+      name: "read_file",
+      input: { Path: "/repo/src/auth.ts" },
+    }),
+    TS,
+  );
+  assert.equal(childTool[0].kind, "tool_call");
+  assert.equal(childTool[0].parentToolUseId, "child-conv-1");
+  assert.equal(childTool[0].input.path, "/repo/src/auth.ts");
+
+  const childRes = parseStdoutLine(
+    JSON.stringify({
+      event: "subagent_tool_result",
+      delegationId: "child-conv-1",
+      toolUseId: "agy-sub-child-conv-1-2-0",
+      content: "export function verify() {}",
+      isError: false,
+    }),
+    TS,
+  );
+  assert.deepEqual(childRes, [
+    {
+      kind: "tool_result",
+      ts: TS,
+      toolUseId: "agy-sub-child-conv-1-2-0",
+      content: "export function verify() {}",
+      isError: false,
+    },
+  ]);
+});

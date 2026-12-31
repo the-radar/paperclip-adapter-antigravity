@@ -38,13 +38,14 @@ function formatToolResult(toolInfo, durationSec) {
 function normalizeToolInput(toolName, rawParams) {
   const params = asRecord(rawParams);
   if (!params) return {};
-  // Preserve structured params so Paperclip's tool cards render commands, paths,
-  // and edit replacements cleanly.
   if (toolName === "run_command" && typeof params.CommandLine === "string") {
     return { command: params.CommandLine, ...params };
   }
   if (typeof params.Path === "string") {
     return { path: params.Path, ...params };
+  }
+  if (typeof params.SearchPath === "string" && typeof params.Query === "string") {
+    return { pattern: params.Query, path: params.SearchPath, ...params };
   }
   return params;
 }
@@ -86,6 +87,89 @@ function parseStdoutLine(line, ts) {
     return text ? [{ kind: "assistant", ts, text }] : [];
   }
 
+  if (event === "subagent_update") {
+    const delegationId = typeof parsed.delegationId === "string" ? parsed.delegationId.trim() : "";
+    if (!delegationId) return [];
+    const action = typeof parsed.action === "string" ? parsed.action : "update";
+    const status = typeof parsed.status === "string" ? parsed.status : "running";
+    const role = typeof parsed.role === "string" && parsed.role.trim() ? parsed.role.trim() : "Subagent";
+    const model = typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : undefined;
+    const summary = typeof parsed.summary === "string" && parsed.summary.trim() ? parsed.summary.trim() : role;
+    const activitySummary =
+      typeof parsed.activitySummary === "string" && parsed.activitySummary.trim()
+        ? parsed.activitySummary.trim()
+        : undefined;
+    const prompt = typeof parsed.prompt === "string" && parsed.prompt.trim() ? parsed.prompt.trim() : undefined;
+    const result = typeof parsed.result === "string" && parsed.result.trim() ? parsed.result.trim() : undefined;
+    const eventType =
+      action === "spawn"
+        ? "delegation.started"
+        : action === "complete"
+          ? "delegation.completed"
+          : "delegation.updated";
+
+    return [
+      {
+        kind: "provider_activity",
+        ts,
+        family: "delegation",
+        eventType,
+        status,
+        title: role,
+        summary: activitySummary || summary,
+        payload: {
+          delegationId,
+          action,
+          status,
+          children: [
+            {
+              childId: delegationId,
+              role,
+              status,
+              model,
+              summary,
+              activitySummary,
+              prompt,
+              result,
+            },
+          ],
+        },
+      },
+    ];
+  }
+
+  if (event === "subagent_tool_call") {
+    const delegationId = typeof parsed.delegationId === "string" ? parsed.delegationId.trim() : "";
+    const toolName = typeof parsed.name === "string" && parsed.name.trim() ? parsed.name.trim() : "tool";
+    const toolUseId = typeof parsed.toolUseId === "string" && parsed.toolUseId.trim()
+      ? parsed.toolUseId.trim()
+      : `agy-sub-${delegationId || "tool"}`;
+    return [
+      {
+        kind: "tool_call",
+        ts,
+        name: toolName,
+        toolUseId,
+        ...(delegationId ? { parentToolUseId: delegationId } : {}),
+        input: normalizeToolInput(toolName, parsed.input),
+      },
+    ];
+  }
+
+  if (event === "subagent_tool_result") {
+    const toolUseId = typeof parsed.toolUseId === "string" ? parsed.toolUseId.trim() : "";
+    if (!toolUseId) return [];
+    return [
+      {
+        kind: "tool_result",
+        ts,
+        toolUseId,
+        content: typeof parsed.content === "string" ? parsed.content : "",
+        isError: parsed.isError === true,
+      },
+    ];
+  }
+
   if (event === "step_update") {
     const su = asRecord(parsed.step_update);
     if (!su) return [];
@@ -101,6 +185,8 @@ function parseStdoutLine(line, ts) {
         (typeof toolInfo.name === "string" && toolInfo.name) ||
         "tool";
 
+      // Suppress duplicate flat invoke_subagent tool row once subagent_update cards
+      // are active; keep other tool calls as standard native tool blocks.
       if (state === "ACTIVE") {
         return [
           {
@@ -132,8 +218,6 @@ function parseStdoutLine(line, ts) {
       return [{ kind: "assistant", ts, text: su.text_delta, delta: true }];
     }
 
-    // Suppress empty lifecycle updates (user_input, agent_response active/done)
-    // so the transcript stays focused on thinking, tool calls, diffs, and replies.
     return [];
   }
 

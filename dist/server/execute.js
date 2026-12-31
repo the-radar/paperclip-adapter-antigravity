@@ -12,6 +12,9 @@ import {
 } from "../shared/constants.js";
 import { buildAgyPath, resolveAgyCommand } from "./test.js";
 
+const cacheBust = new URL(import.meta.url).search;
+const { createSubagentTracker, fileUriToPath, parseInvokeSubagentOutput } = await import(`./subagents.js${cacheBust}`);
+
 function asRecord(v) {
   return typeof v === "object" && v !== null && !Array.isArray(v) ? v : {};
 }
@@ -501,8 +504,15 @@ export async function execute(ctx) {
     let totalOutputTokens = 0;
     const emittedThinkingSteps = new Set();
     const observedTurnSteps = new Set();
+    const pendingInvokeSubagent = new Map();
     const stderrLines = [];
     let timedOut = false;
+
+    const subagentTracker = createSubagentTracker({
+      brainDirs: brainDir,
+      emitSynthetic,
+      getParentConversationId: () => conversationId,
+    });
 
     const child = spawn(command, args, {
       cwd,
@@ -640,6 +650,68 @@ export async function execute(ctx) {
 
             await onLog("stdout", `${line}\n`);
 
+            if (su.step_type === "subagent") {
+              const subInfo = asRecord(su.subagent_info);
+              const subList = Array.isArray(subInfo.subagents) ? subInfo.subagents : [];
+              if (su.state === "DONE") {
+                for (const item of subList) {
+                  const subRec = asRecord(item);
+                  const subCid = asString(subRec.conversation_id) || asString(subRec.conversationId);
+                  if (!subCid) continue;
+                  const logUri = asString(subRec.log_uri) || asString(subRec.logAbsoluteUri);
+                  await subagentTracker.registerSpawn({
+                    conversationId: subCid,
+                    logPath: fileUriToPath(logUri),
+                    role: asString(subRec.role),
+                    typeName: asString(subRec.type_name) || asString(subRec.typeName),
+                    model: asString(subRec.model),
+                    prompt: asString(subRec.initial_prompt) || asString(subRec.prompt),
+                  });
+                }
+              }
+            } else if (su.step_type === "system_message" && su.state === "DONE") {
+              await subagentTracker.pollNow();
+            } else if (su.step_type === "tool") {
+              const toolInfo = asRecord(su.tool_info);
+              const toolName = asString(su.tool_name) || asString(toolInfo.name);
+              const stepIdx = typeof su.step_index === "number" ? su.step_index : -1;
+              if (toolName === "invoke_subagent") {
+                if (su.state === "ACTIVE") {
+                  const params = asRecord(toolInfo.parameters);
+                  pendingInvokeSubagent.set(stepIdx, {
+                    role: asString(params.Role),
+                    typeName: asString(params.TypeName),
+                    model: asString(params.Model),
+                    prompt: asString(params.Prompt),
+                  });
+                } else if (su.state === "DONE") {
+                  const meta = pendingInvokeSubagent.get(stepIdx) || {};
+                  pendingInvokeSubagent.delete(stepIdx);
+                  const parsedSub = parseInvokeSubagentOutput(asString(toolInfo.output));
+                  if (parsedSub?.conversationId) {
+                    const params = asRecord(toolInfo.parameters);
+                    await subagentTracker.registerSpawn({
+                      conversationId: parsedSub.conversationId,
+                      logPath: parsedSub.logPath,
+                      role: meta.role || asString(params.Role),
+                      typeName: meta.typeName || asString(params.TypeName),
+                      model: meta.model || asString(params.Model),
+                      prompt: meta.prompt || asString(params.Prompt),
+                    });
+                  }
+                }
+              } else if (toolName === "manage_subagents" && su.state === "DONE") {
+                const params = asRecord(toolInfo.parameters);
+                const action = asString(params.Action).toLowerCase();
+                if (action === "kill") {
+                  const ids = asStringArray(params.ConversationIds);
+                  if (ids.length > 0) await subagentTracker.markKilled(ids);
+                } else if (action === "kill_all") {
+                  await subagentTracker.markKilled(null);
+                }
+              }
+            }
+
             if (su.usage && typeof su.usage === "object") {
               const u = su.usage;
               const inp = asNumber(u.input_tokens, 0);
@@ -703,6 +775,7 @@ export async function execute(ctx) {
               }
             }
 
+            await subagentTracker.flushAndClose();
             await onLog("stdout", `${line}\n`);
             return;
           }
@@ -739,6 +812,7 @@ export async function execute(ctx) {
     });
 
     await Promise.all([stdoutDone, stderrDone]);
+    await subagentTracker.flushAndClose();
 
     if (timeoutTimer) clearTimeout(timeoutTimer);
     if (ctx.signal) ctx.signal.removeEventListener("abort", onAbort);

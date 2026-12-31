@@ -1,6 +1,6 @@
 {
   "name": "@the-radar/paperclip-adapter-antigravity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "External Paperclip adapter plugin for the Google Antigravity CLI (agy) with live stream-json thinking, tool calls, conversation resume, and Desktop transcript handoff",
   "type": "module",
   "license": "MIT",

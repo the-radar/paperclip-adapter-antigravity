@@ -6,7 +6,8 @@ Zero runtime dependencies. Works directly with your installed `agy` CLI without 
 
 ## Features
 
-- **Live `stream-json` transcripts**: streams `init`, `thinking`, `tool_call`, `tool_result`, `text_delta`, and token usage events directly into Paperclip's UI via a self-contained `ui-parser.cjs` (`paperclip.adapterUiParser: "1.0.0"`).
+- **Live `stream-json` transcripts**: streams `init`, `thinking` (full prose from `~/.gemini/antigravity-cli/brain/` or `~/.gemini/antigravity/brain/`), `tool_call`, `tool_result`, `text_delta`, and token usage events directly into Paperclip's UI via a self-contained `ui-parser.cjs` (`paperclip.adapterUiParser: "1.0.0"`).
+- **Live child subagent cards**: tails every `invoke_subagent` child's `transcript.jsonl` in real time and emits Paperclip `provider_activity` (`family: "delegation"`) updates plus nested `parentToolUseId` child tool calls so subagent role, model, live progress, nested tools, and final results render as expandable subagent cards in Task Chat and Run Transcript views.
 - **Multi-turn conversation continuity**: resumes the same CLI conversation across heartbeats via `--conversation <id>`.
 - **Automatic Desktop `.db` recovery**: when given an Antigravity Desktop conversation ID that headless `agy --conversation` cannot load (`trajectory not found`), automatically extracts recent turns from `~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl` as a handoff, starts a fresh resumable CLI trajectory, and saves the new ID to Paperclip.
 - **Reliable reply posting**: marks final output via Paperclip's `finalResponse` contract and joins multiple queued wake comments in chronological order.
