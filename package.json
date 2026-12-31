@@ -1,0 +1,49 @@
+{
+  "name": "@the-radar/paperclip-adapter-antigravity",
+  "version": "0.1.0",
+  "description": "External Paperclip adapter plugin for the Google Antigravity CLI (agy) with live stream-json thinking, tool calls, conversation resume, and Desktop transcript handoff",
+  "type": "module",
+  "license": "MIT",
+  "author": "TheRadar",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/the-radar/paperclip-adapter-antigravity.git"
+  },
+  "homepage": "https://github.com/the-radar/paperclip-adapter-antigravity#readme",
+  "bugs": {
+    "url": "https://github.com/the-radar/paperclip-adapter-antigravity/issues"
+  },
+  "keywords": [
+    "paperclip",
+    "paperclip-adapter",
+    "antigravity",
+    "agy",
+    "gemini",
+    "ai-agent",
+    "adapter"
+  ],
+  "main": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./server": "./dist/server/index.js",
+    "./ui-parser": "./ui-parser.cjs"
+  },
+  "paperclip": {
+    "adapterUiParser": "1.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "ui-parser.cjs",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
