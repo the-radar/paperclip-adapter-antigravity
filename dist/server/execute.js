@@ -58,12 +58,25 @@ function readTaskSessionMapEntry(taskId, config) {
  * `thinking_tokens` counts on `step_update` while writing the actual thinking
  * content to `~/.gemini/antigravity/brain/<conversationId>/.system_generated/logs/transcript.jsonl`.
  */
-function readStepTranscriptDetails(conversationId, stepIndex, brainDir) {
+function resolveBrainLogsDir(conversationId, brainDirs) {
+  if (!conversationId) return null;
+  const dirs = Array.isArray(brainDirs) ? brainDirs : [brainDirs];
+  for (const base of dirs) {
+    if (!base) continue;
+    const logsDir = path.join(base, conversationId, ".system_generated", "logs");
+    if (fs.existsSync(path.join(logsDir, "transcript.jsonl"))) {
+      return logsDir;
+    }
+  }
+  return null;
+}
+
+function readStepTranscriptDetails(conversationId, stepIndex, brainDirs) {
   if (!conversationId || typeof stepIndex !== "number") return null;
-  const logsDir = path.join(brainDir, conversationId, ".system_generated", "logs");
+  const logsDir = resolveBrainLogsDir(conversationId, brainDirs);
+  if (!logsDir) return null;
   const compactPath = path.join(logsDir, "transcript.jsonl");
   const fullPath = path.join(logsDir, "transcript_full.jsonl");
-  if (!fs.existsSync(compactPath)) return null;
 
   const findEntry = (filePath) => {
     try {
@@ -110,14 +123,14 @@ function readStepTranscriptDetails(conversationId, stepIndex, brainDir) {
  * Desktop conversation's transcript.jsonl when headless `agy --conversation <id>`
  * reports that the Desktop `.db` trajectory is not directly resumable by CLI.
  */
-export function buildDesktopTranscriptHandoff(conversationId, brainDir, options = {}) {
+export function buildDesktopTranscriptHandoff(conversationId, brainDirs, options = {}) {
   if (!conversationId) return "";
   const maxTurns = options.maxTurns ?? 12;
   const maxChars = options.maxChars ?? 16_000;
-  const logsDir = path.join(brainDir, conversationId, ".system_generated", "logs");
+  const logsDir = resolveBrainLogsDir(conversationId, brainDirs);
+  if (!logsDir) return "";
   const compactPath = path.join(logsDir, "transcript.jsonl");
   const fullPath = path.join(logsDir, "transcript_full.jsonl");
-  if (!fs.existsSync(compactPath)) return "";
 
   try {
     const stat = fs.statSync(compactPath);
@@ -416,8 +429,13 @@ export async function execute(ctx) {
     candidateCwds.find((dir) => dir && fs.existsSync(dir) && fs.statSync(dir).isDirectory()) ||
     os.homedir();
 
-  const brainDir =
-    asString(config.brainDir) || path.join(os.homedir(), ".gemini", "antigravity", "brain");
+  const configuredBrainDir = asString(config.brainDir);
+  const brainDir = configuredBrainDir
+    ? [configuredBrainDir]
+    : [
+        path.join(os.homedir(), ".gemini", "antigravity-cli", "brain"),
+        path.join(os.homedir(), ".gemini", "antigravity", "brain"),
+      ];
 
   const baseEnv = {
     ...process.env,
